@@ -1,0 +1,59 @@
+# promtail-config.yaml
+# Promtail scrapes logs from Docker container stdout/stderr
+# and ships them to Loki with service labels.
+
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+positions:
+  filename: /tmp/positions.yaml
+
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+
+scrape_configs:
+  # Scrape all Docker container logs
+  - job_name: docker-containers
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: docker
+          __path__: /var/lib/docker/containers/*/*-json.log
+
+    # Parse Docker log format and extract container metadata
+    pipeline_stages:
+      # Parse the outer Docker JSON wrapper
+      - json:
+          expressions:
+            output: log
+            stream: stream
+            attrs: attrs
+            tag: attrs.tag
+
+      # Parse the inner application JSON (your Pino logs)
+      - json:
+          source: output
+          expressions:
+            service: service
+            level: level
+            trace_id: trace_id
+            span_id: span_id
+            msg: msg
+
+      # Extract container name as a label
+      - regex:
+          expression: '(?P<container_name>(?:[^|]*[^ |]))'
+          source: tag
+
+      # Set these as Loki stream labels (indexed, low-cardinality)
+      - labels:
+          stream: stream
+          level: level
+          service: service
+          container_name: container_name
+
+      # Use the application log as the log line content
+      - output:
+          source: output

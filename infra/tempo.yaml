@@ -1,0 +1,49 @@
+# tempo.yaml
+# Tempo stores distributed traces.
+# Services → OTel Collector → Tempo (gRPC 4317)
+# Grafana → Tempo (HTTP 3200) for trace search and display
+
+server:
+  http_listen_port: 3200
+
+# Where to store trace data
+storage:
+  trace:
+    backend: local
+    local:
+      path: /tmp/tempo/traces
+    wal:
+      path: /tmp/tempo/wal
+
+# OTLP receiver — OTel Collector sends traces here
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+
+# Compaction settings for local storage
+compactor:
+  compaction:
+    block_retention: 48h   # keep traces for 48 hours
+
+# Query limits
+querier:
+  frontend_worker:
+    frontend_address: localhost:9095
+
+# Enable TraceQL (Tempo's query language for trace search)
+# Example: { .service.name = "omg-temple-service" && duration > 500ms }
+query_frontend:
+  search:
+    duration_slo: 5s
+    throughput_bytes_slo: 1.073741824e+09
+
+# Link traces to Loki logs by traceId
+# This enables "Logs for this trace" button in Grafana
+overrides:
+  defaults:
+    ingestion:
+      rate_limit_bytes: 15000000
+      burst_size_bytes: 20000000

@@ -1,0 +1,96 @@
+# otel-collector-config.yaml
+# ─────────────────────────────────────────────────────────────────────────────
+# The OTel Collector is a proxy between your services and the backends.
+#
+# Pipeline:
+#   receivers → processors → exporters
+#
+#   Your services → [OTLP gRPC receiver]
+#                           ↓
+#                     [batch processor]  — buffers, reduces network calls
+#                     [resource processor] — adds deployment.environment tag
+#                           ↓
+#             ┌─────────────┼─────────────┐
+#         [prometheus]  [tempo(otlp)]  [loki]
+# ─────────────────────────────────────────────────────────────────────────────
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+        cors:
+          allowed_origins: ["*"]
+
+processors:
+  batch:
+    timeout: 5s
+    send_batch_size: 1024
+
+  # Add deployment.environment to every span/metric/log
+  resource:
+    attributes:
+      - action: upsert
+        key: deployment.environment
+        from_attribute: deployment.environment
+      - action: insert
+        key: collector.version
+        value: "0.96.0"
+
+  # Drop health check spans to reduce noise
+  filter/health:
+    traces:
+      span:
+        - 'attributes["http.route"] == "/health"'
+        - 'attributes["http.route"] == "/health/live"'
+        - 'attributes["http.route"] == "/health/ready"'
+
+exporters:
+  # Prometheus — scrapes from port 8889
+  prometheus:
+    endpoint: "0.0.0.0:8889"
+    namespace: "omg"
+    resource_to_telemetry_conversion:
+      enabled: true   # adds service_name as a label on every metric
+
+  # Tempo — receives traces via OTLP
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+
+  # Loki — receives logs
+  loki:
+    endpoint: http://loki:3100/loki/api/v1/push
+    default_labels_enabled:
+      exporter: false
+      job: true
+    labels:
+      resource:
+        service.name: "service_name"
+        service.namespace: "namespace"
+        deployment.environment: "env"
+        host.name: "host"
+
+  # Debug exporter — logs all telemetry to collector stdout (disable in production)
+  debug:
+    verbosity: basic
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch, resource, filter/health]
+      exporters: [otlp/tempo, debug]
+
+    metrics:
+      receivers: [otlp]
+      processors: [batch, resource]
+      exporters: [prometheus]
+
+    logs:
+      receivers: [otlp]
+      processors: [batch, resource]
+      exporters: [loki]

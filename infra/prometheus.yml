@@ -1,0 +1,29 @@
+# prometheus.yml
+# Prometheus scrapes metrics from the OTel Collector's Prometheus exporter endpoint.
+# The collector already processed and enriched the metrics before Prometheus gets them.
+
+global:
+  scrape_interval: 15s         # how often to scrape metrics
+  evaluation_interval: 15s     # how often to evaluate alert rules
+  scrape_timeout: 10s
+
+# Alerting rules (optional — Grafana can also handle alerts)
+# rule_files:
+#   - /etc/prometheus/alerts/*.yaml
+
+scrape_configs:
+  # ── OTel Collector metrics endpoint ─────────────────────────────────────────
+  - job_name: 'otel-collector'
+    static_configs:
+      - targets: ['otel-collector:8889']
+    # Tell Prometheus to honor labels coming from the collector
+    honor_labels: true
+    # Relabel to add job label to all metrics
+    relabel_configs:
+      - target_label: job
+        replacement: 'omg-services'
+
+  # ── Prometheus self-monitoring ────────────────────────────────────────────
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']

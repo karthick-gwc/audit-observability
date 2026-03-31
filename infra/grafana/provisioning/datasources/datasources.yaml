@@ -1,0 +1,74 @@
+# grafana/provisioning/datasources/datasources.yaml
+# This file auto-configures all Grafana data sources on startup.
+# No manual setup needed in the UI.
+
+apiVersion: 1
+
+datasources:
+  # ── Prometheus (metrics) ─────────────────────────────────────────────────────
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      httpMethod: POST
+      exemplarTraceIdDestinations:
+        # Clicking a metric data point will open the linked trace in Tempo
+        - name: trace_id
+          datasourceUid: tempo
+
+  # ── Tempo (distributed traces) ───────────────────────────────────────────────
+  - name: Tempo
+    type: tempo
+    uid: tempo
+    access: proxy
+    url: http://tempo:3200
+    jsonData:
+      httpMethod: GET
+      # Enable TraceQL search
+      search:
+        hide: false
+      # Link traces back to Loki logs (trace → logs)
+      tracesToLogs:
+        datasourceUid: loki
+        tags: ['service_name', 'service']
+        mappedTags:
+          - key: service.name
+            value: service_name
+        filterByTraceID: true
+        filterBySpanID: false
+        spanStartTimeShift: -1m
+        spanEndTimeShift: 1m
+      # Link traces to metrics (trace → metrics context)
+      tracesToMetrics:
+        datasourceUid: prometheus
+        tags:
+          - key: service.name
+            value: service
+        queries:
+          - name: Request rate
+            query: sum(rate(api_requests_total{service="$__tags.service"}[5m]))
+          - name: Error rate
+            query: sum(rate(api_requests_total{service="$__tags.service", status_class="error"}[5m]))
+      # Node graph for trace visualization
+      nodeGraph:
+        enabled: true
+      serviceMap:
+        datasourceUid: prometheus
+
+  # ── Loki (logs) ──────────────────────────────────────────────────────────────
+  - name: Loki
+    type: loki
+    uid: loki
+    access: proxy
+    url: http://loki:3100
+    jsonData:
+      # Link Loki logs to Tempo traces (click trace_id in log → open trace)
+      derivedFields:
+        - name: trace_id
+          matcherRegex: '"trace_id":"(\w+)"'
+          url: '$${__value.raw}'
+          datasourceUid: tempo
+          urlDisplayLabel: 'Open in Tempo'

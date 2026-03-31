@@ -1,0 +1,155 @@
+# OMG Services — Complete Observability Stack
+#
+# Start the full stack:
+#   docker-compose -f docker-compose.observability.yml up -d
+#
+# Start just the infra (no app):
+#   docker-compose -f docker-compose.observability.yml up -d otel-collector prometheus tempo loki grafana
+#
+# Access:
+#   Grafana:    http://localhost:3100  (admin / admin)
+#   Prometheus: http://localhost:9090
+#   App:        http://localhost:3000 (local dev) or http://localhost:3001 (docker)
+
+services:
+
+  # ── OTel Collector ────────────────────────────────────────────────────────
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.96.0
+    container_name: otel-collector
+    volumes:
+      - ./infra/otel-collector-config.yaml:/etc/otel/config.yaml:ro
+    command: ["--config=/etc/otel/config.yaml"]
+    ports:
+      - "4317:4317"    # OTLP gRPC — services connect here
+      - "4318:4318"    # OTLP HTTP — alternative
+      - "8889:8889"    # Prometheus metrics exposition (scraped by Prometheus)
+    networks: [observability]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:13133/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Prometheus ────────────────────────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.51.0
+    container_name: prometheus
+    volumes:
+      - ./infra/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=15d'   # keep 15 days of data
+      - '--web.enable-lifecycle'                # allow reload via API
+    ports:
+      - "9090:9090"
+    networks: [observability]
+    restart: unless-stopped
+    depends_on:
+      - otel-collector
+
+  # ── Grafana Tempo (traces) ────────────────────────────────────────────────
+  tempo:
+    image: grafana/tempo:2.4.0
+    container_name: tempo
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./infra/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo_data:/tmp/tempo
+    ports:
+      - "3200:3200"    # Tempo HTTP API (Grafana reads from here)
+      - "4327:4317"    # OTLP gRPC (collector sends traces here)
+    networks: [observability]
+    restart: unless-stopped
+
+  # ── Grafana Loki (logs) ───────────────────────────────────────────────────
+  loki:
+    image: grafana/loki:2.9.0
+    container_name: loki
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    volumes:
+      - loki_data:/loki
+    ports:
+      - "3101:3100"
+    networks: [observability]
+    restart: unless-stopped
+
+  # ── Promtail (log shipper: Docker → Loki) ─────────────────────────────────
+  promtail:
+    image: grafana/promtail:2.9.0
+    container_name: promtail
+    volumes:
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./infra/promtail-config.yaml:/etc/promtail/config.yaml:ro
+    command: ["-config.file=/etc/promtail/config.yaml"]
+    networks: [observability]
+    restart: unless-stopped
+    depends_on:
+      - loki
+
+  # ── Grafana (dashboards) ──────────────────────────────────────────────────
+  grafana:
+    image: grafana/grafana:10.4.0
+    container_name: grafana
+    environment:
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+      - GF_AUTH_DISABLE_LOGIN_FORM=false
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_FEATURE_TOGGLES_ENABLE=traceqlEditor
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3100:3000"
+    networks: [observability]
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+      - tempo
+      - loki
+
+  # ── Your Demo App ─────────────────────────────────────────────────────────
+  omg-demo-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: omg-demo-service
+    environment:
+      - SERVICE_NAME=omg-demo-service
+      - NODE_ENV=production
+      - LOG_LEVEL=info
+      - PORT=3001
+      - OTEL_COLLECTOR_URL=http://otel-collector:4317
+      - SLOW_QUERY_THRESHOLD_MS=500
+    ports:
+      - "3001:3001"
+    networks: [observability]
+    restart: unless-stopped
+    depends_on:
+      otel-collector:
+        condition: service_healthy
+    # Enable Docker log labels so Promtail can identify this service
+    labels:
+      - "promtail.service=omg-demo-service"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+        tag: "omg-demo-service"
+
+volumes:
+  prometheus_data:
+  tempo_data:
+  loki_data:
+  grafana_data:
+
+networks:
+  observability:
+    driver: bridge

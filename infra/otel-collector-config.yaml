@@ -1,0 +1,83 @@
+# otel-collector-config.yaml
+# The OTel Collector is the central hub.
+# It receives OTLP (traces, metrics, logs) from all your Node services
+# and exports them to Prometheus, Tempo, and Loki.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317   # services connect here
+      http:
+        endpoint: 0.0.0.0:4318   # alternative HTTP endpoint
+
+processors:
+  # Batch processor: buffer data and export in efficient batches
+  batch:
+    timeout: 5s
+    send_batch_size: 512
+
+  # Add extra resource attributes to every span/metric/log
+  resource:
+    attributes:
+      - action: insert
+        key: collector.version
+        value: "1.0"
+
+  # Memory limiter: prevent collector from OOM-crashing under load
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+exporters:
+  # ── Prometheus: scrapes metrics from collector ──────────────────────────────
+  prometheus:
+    endpoint: "0.0.0.0:8889"
+    namespace: ""   # don't add prefix — keep metric names as-is
+    send_timestamps: true
+    metric_expiration: 5m
+    enable_open_metrics: true
+    add_metric_suffixes: false  # prevent duplicate _total suffixes
+
+  # ── Tempo: receives traces ──────────────────────────────────────────────────
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+
+  # ── Loki: receives logs ─────────────────────────────────────────────────────
+  loki:
+    endpoint: http://loki:3100/loki/api/v1/push
+
+  # Debug exporter: uncomment to see all data in collector logs
+  # debug:
+  #   verbosity: detailed
+
+service:
+  pipelines:
+    # Traces → Tempo
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [otlp/tempo]
+
+    # Metrics → Prometheus
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [prometheus]
+
+    # Logs → Loki
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [loki]
+
+  telemetry:
+    logs:
+      level: "warn"   # collector's own logs (set to "debug" to troubleshoot)

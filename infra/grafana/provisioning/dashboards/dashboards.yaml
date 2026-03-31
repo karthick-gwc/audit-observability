@@ -1,0 +1,16 @@
+# grafana/provisioning/dashboards/dashboards.yaml
+# Tells Grafana to auto-load dashboard JSON files from the dashboards folder.
+
+apiVersion: 1
+
+providers:
+  - name: OMG Services Dashboards
+    orgId: 1
+    folder: 'OMG Services'
+    folderUid: omg-services
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/dashboards
